@@ -9,11 +9,13 @@ How an edit works (policy "drift"):
   2. Each kept token has a reference probability from the blank look that was
      current when it was written. If its probability under the new question fell
      by more than DRIFT nats, it is stale and gets re-masked.
+     So is a token the blank look confidently contradicts (CLASH).
   3. If more than RESET of the answer is stale, the whole canvas is re-masked.
   4. Denoise the holes. The surviving tokens stay visible as context.
 
 Once the canvas is full, "checks" hide half the answer at a time and ask the model
-to predict it back. Tokens it disagrees with are re-masked and tried again.
+to predict it back. Tokens it disagrees with are re-masked and tried again. A finished
+answer that inherited tokens and still clashes with the blank look is rewritten once.
 """
 
 import math
@@ -26,13 +28,15 @@ from tokenizers import Tokenizer
 from model import load
 
 MASK, EOS, PAD = 151669, 151645, 151643
-SYSTEM = "Answer in one short sentence."
+SYSTEM = "Answer in a few words."
 
 
 class Engine:
     N = 40          # canvas length in tokens
     COMMIT = 0.75   # write every token at least this confident, and always the best one
     DRIFT = 0.7     # nats of lost probability before a kept token counts as stale
+    CLASH = 2.0     # nats by which a confident blank look must disagree to evict a token
+    SUSPECT = 1.0   # regret above which a finished answer gets one full rewrite
     RESET = 0.6     # stale share that triggers a full reset
     CHECK = 0.10    # re-mask a token when its hidden-half probability is below this
     MAX_ROUNDS = 3  # check and repair rounds before the answer counts as settled
@@ -47,7 +51,7 @@ class Engine:
         n = self.N
         self.q, self.prefix = None, None
         self.c, self.conf, self.ref = [MASK] * n, [0.0] * n, [0.0] * n
-        self.phase, self.rounds, self.resets = "idle", 0, 0
+        self.phase, self.rounds, self.resets, self.fresh = "idle", 0, 0, False
 
     # model plumbing
     def prompt(self, q):
@@ -84,7 +88,7 @@ class Engine:
     def ask(self, q):
         """Point the engine at a new question. The canvas is kept."""
         self.q, self.ids, self.prefix = q, self.prompt(q), None
-        self.phase, self.rounds = "look", 0
+        self.phase, self.rounds, self.fresh = "look", 0, False
         if self.policy == "scratch":
             self.c = [MASK] * self.N
 
@@ -109,8 +113,9 @@ class Engine:
         L = self.length()
         live = [i for i in range(L) if self.c[i] != MASK]
         if self.policy == "drift":
-            stale = [i for i in live if math.log(kept[i] + 1e-9) < math.log(self.ref[i] + 1e-9) - self.DRIFT
-                     and ids[i] != self.c[i]]
+            lost = lambda a, i: math.log((a + 1e-9) / (kept[i] + 1e-9))
+            stale = [i for i in live if ids[i] != self.c[i] and (
+                lost(self.ref[i], i) > self.DRIFT or (top[i] > 0.5 and lost(top[i], i) > self.CLASH))]
         elif self.policy == "lowconf":   # naive: least confident 30 percent
             stale = sorted(live, key=lambda i: kept[i])[: math.ceil(0.3 * len(live))]
         else:
@@ -119,6 +124,7 @@ class Engine:
         if reset:
             self.resets += 1
             stale = live
+        self.fresh = reset or not live      # nothing of an older answer is left
         for i in stale:
             self.c[i] = MASK
         if stale or not live:
@@ -185,6 +191,7 @@ class Engine:
         reset = len(bad) >= self.RESET * L and self.rounds < self.MAX_ROUNDS
         if reset:
             self.resets += 1
+            self.fresh = True
             self.c = [MASK] * self.N
             self.phase = "denoise"
         elif bad and self.rounds < self.MAX_ROUNDS:
@@ -195,8 +202,28 @@ class Engine:
                 self.c[i] = MASK
             self.phase = "denoise"
         else:
-            self.phase = "idle"
+            # Typing has paused and the answer is finished. If any of it was inherited and the
+            # blank look still disagrees, assume it is anchored and write it again from nothing.
+            if self.policy == "drift" and not self.fresh and self.regret > self.SUSPECT:
+                self.c = [MASK] * self.N
+                self.fresh, reset, self.rounds, self.phase = True, True, 0, "denoise"
+                self.resets += 1
+            else:
+                self.phase = "idle"
         return {"kind": "check", "stale": len(bad), "live": L, "reset": reset}
+
+    @property
+    def regret(self):
+        """How much the blank look, which never saw this answer, would rather say something else.
+
+        Nats between its favourite token and ours, weighted towards slots where it is sure.
+        """
+        L = min(self.length() + 1, self.N)
+        p = self.blank[:L]
+        mine = mx.take_along_axis(p, mx.array(self.c[:L])[:, None], 1)[:, 0]
+        top = mx.max(p, -1)
+        gap = mx.minimum(mx.log(top / (mine + 1e-9)), 5)
+        return ((gap * top**2).sum() / (top**2).sum()).item()
 
     # views
     def length_after(self, lo):

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>livetype</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--paper:#f7d3d8;--ink:#1a27b5;--hot:#ff4a2e;--mid:#7378c4;--face:"Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;background:var(--paper);color:var(--ink);font-family:var(--face);
+  display:grid;grid-template-rows:auto auto 1fr auto;padding:clamp(18px,3vw,44px);gap:clamp(16px,2.6vh,30px)}
+header{display:flex;align-items:center;gap:12px;font-weight:600;font-size:17px}
+header b{font-weight:800;font-size:22px;letter-spacing:-.02em;margin-right:auto}
+button{font:inherit;color:var(--ink);background:none;border:2px solid var(--ink);border-radius:99px;padding:7px 18px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+#q{width:100%;border:0;border-bottom:4px solid var(--ink);background:none;color:var(--ink);caret-color:var(--hot);
+  font:700 clamp(28px,3.7vw,54px)/1.2 var(--face);letter-spacing:-.025em;padding:0 0 14px;resize:none;overflow:hidden;outline:0;display:block}
+#q::placeholder{color:var(--mid);opacity:1}
+main{display:grid;grid-template-columns:1fr;gap:48px;align-content:start}
+body.cmp main{grid-template-columns:1fr 1fr}
+section p{font-size:16px;font-weight:600;margin-bottom:12px;display:none}
+body.cmp section p{display:block}
+#right{display:none} body.cmp #right{display:block}
+.ans{font-weight:600;font-size:clamp(34px,5.1vw,78px);line-height:1.2;letter-spacing:-.03em;min-height:4.8em;overflow-wrap:anywhere}
+body.cmp .ans{font-size:clamp(26px,3.2vw,48px);min-height:7em}
+.t{white-space:pre-wrap;background-size:192px;-webkit-background-clip:text;background-clip:text}
+/* ink density is the model's confidence: solid, then thinner and thinner dither */
+.c0{color:transparent;background-image:var(--g40)}
+.c1{color:transparent;background-image:var(--g60)}
+.c2{color:transparent;background-image:var(--g80)}
+.t.new{animation:land .26s steps(3)}
+@keyframes land{0%{color:var(--hot)}}
+.m{display:inline-block;height:.74em;vertical-align:-.04em;margin:0 .05em 0 .16em;background-image:var(--g50);background-size:192px;
+  animation:boil .42s steps(1) infinite}
+.m.stale{background-image:var(--h50)}
+@keyframes boil{0%{background-position:0 0}25%{background-position:68px 44px}50%{background-position:-52px 96px}75%{background-position:120px -28px}}
+footer{display:grid;grid-template-columns:auto 1fr;gap:clamp(20px,3vw,48px);align-items:end}
+dl{display:grid;grid-template-columns:auto auto;gap:3px 16px;font-size:16px;align-items:baseline}
+dd{font-weight:700;font-variant-numeric:tabular-nums;text-align:right;min-width:4.6em}
+#strip{width:100%;height:120px;display:block}
+figcaption{font-size:14px;margin-top:8px}
+#note{color:var(--ink);font-weight:600}
+@media(max-width:760px){body.cmp main,footer{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.m,.t.new{animation:none}}
+</style>
+<header><b>livetype</b><span id="note" role="status"></span>
+  <button id="cmp" aria-pressed="false">Compare</button><button id="auto" aria-pressed="false">Autoplay</button></header>
+<textarea id="q" rows="1" maxlength="200" spellcheck="false" autocomplete="off" autofocus aria-label="Question" placeholder="Type a question"></textarea>
+<main>
+  <section><p>Diffusion: edits its answer</p><div class="ans" id="diff"></div></section>
+  <section id="right"><p>Autoregressive: starts over every keystroke</p><div class="ans" id="ar"></div></section>
+</main>
+<footer>
+  <dl><dt>Per step</dt><dd id="r-ms">0 ms</dd><dt>Keystroke to change</dt><dd id="r-first">0 ms</dd><dt>Since last keystroke</dt><dd id="r-since">0.0 s</dd></dl>
+  <figure><canvas id="strip"></canvas><figcaption>Each column is one step, each row one of 40 token slots. Darker is more confident, red was just thrown out.</figcaption></figure>
+</footer>
+<script>
+const $ = id => document.getElementById(id), root = document.documentElement
+const INK = '#1a27b5', HOT = '#ff4a2e', PAPER = '#f7d3d8'
+
+// Grain tiles: 3px cells, on with the given probability
+function grain(name, color, density) {
+  const c = document.createElement('canvas'); c.width = c.height = 64
+  const x = c.getContext('2d'); x.fillStyle = color
+  for (let i = 0; i < 4096; i++) if (Math.random() < density) x.fillRect(i % 64, i >> 6, 1, 1)
+  const big = document.createElement('canvas'); big.width = big.height = 384
+  const b = big.getContext('2d'); b.imageSmoothingEnabled = false; b.drawImage(c, 0, 0, 384, 384)
+  root.style.setProperty(name, `url(${big.toDataURL()})`)
+}
+grain('--g40', INK, .55); grain('--g60', INK, .72); grain('--g80', INK, .87); grain('--g50', INK, .5); grain('--h50', HOT, .62)
+
+// Answer: one element per token slot, so words change in place
+const slots = { diff: [], ar: [] }
+function paint(side, tokens) {
+  const box = $(side), els = slots[side]; let changed = false
+  tokens.forEach(([text, conf], i) => {
+    let el = els[i]
+    if (!el) { el = els[i] = document.createElement('span'); el.dataset.v = 'none'; box.append(el) }
+    if (el.hidden) { el.hidden = false; el.dataset.v = 'none' }
+    const v = text === null ? 'mask' : 't' + text
+    if (v !== el.dataset.v) {
+      changed = true
+      if (text === null) {
+        const had = el.dataset.v[0] === 't', w = had ? el.getBoundingClientRect().width : 0
+        el.textContent = ''; el.className = had ? 'm stale' : 'm'
+        el.style.width = had && w > 8 ? w * .86 + 'px' : [1.5, 1, 2.1, 1.3, .8, 1.8][i % 6] + 'em'
+      } else { el.style.width = ''; el.textContent = text; el.className = 't new' }
+      el.dataset.v = v
+    } else if (text === null) el.classList.remove('stale')
+    if (text !== null) {
+      el.classList.remove('c0', 'c1', 'c2')
+      if (conf < .95) el.classList.add(conf < .3 ? 'c0' : conf < .6 ? 'c1' : 'c2')
+    }
+  })
+  for (let i = tokens.length; i < els.length; i++) if (!els[i].hidden) { els[i].hidden = true; changed = true }
+  return changed
+}
+
+// History strip
+const strip = $('strip'), sx = strip.getContext('2d'); let cols = []
+function drawStrip() {
+  const w = strip.clientWidth, h = strip.clientHeight, d = devicePixelRatio
+  if (strip.width !== w * d) { strip.width = w * d; strip.height = h * d }
+  sx.setTransform(d, 0, 0, d, 0, 0); sx.clearRect(0, 0, w, h)
+  const cw = 6, max = Math.floor(w / cw); cols = cols.slice(-max)
+  cols.forEach((col, x) => col.forEach((v, y) => {
+    if (v === null) return
+    sx.globalAlpha = v < 0 ? (v === -2 ? 1 : .16) : .3 + .7 * v
+    sx.fillStyle = v === -2 ? HOT : INK
+    sx.fillRect(x * cw, y * 3, cw - 1, 2)
+  }))
+}
+let prev = []
+function addCol(tokens) {
+  const col = Array(40).fill(null)
+  tokens.forEach(([t, c], i) => col[i] = t === null ? (prev[i] >= 0 && prev[i] !== null ? -2 : -1) : c)
+  prev = col; cols.push(col); drawStrip()
+}
+addEventListener('resize', drawStrip)
+
+// Socket
+const stats = window.stats = { step: [], first: [], arStep: [], arFirst: [], settle: [], steps: [] }
+const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0
+let ws, id = 0, sentAt = 0, seen = 0, seenAr = 0, settled = true, lastSent = null
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`)
+  ws.onopen = () => { $('note').textContent = ''; lastSent = null; if ($('q').value) send() }
+  ws.onclose = e => {
+    if (e.code === 4000) { stop(); return $('note').textContent = 'Another tab took over. Reload to use this one.' } $('note').textContent = 'Server stopped. Start it with ./run.sh'; setTimeout(connect, 1500) }
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data)
+    if (m.id !== id) return            // belongs to a question that no longer exists
+    if (m.kind === 'clear') { paint('diff', []); paint('ar', []); prev = []; return }
+    if (m.side === 'ar') {
+      stats.arStep.push(m.ms)
+      if (paint('ar', m.tokens) && seenAr !== id) { seenAr = id; const t = sentAt; requestAnimationFrame(() => stats.arFirst.push(performance.now() - t)) }
+      return
+    }
+    const changed = paint('diff', m.tokens); addCol(m.tokens)
+    stats.step.push(m.ms); $('r-ms').textContent = Math.round(m.ms) + ' ms'
+    if (changed && seen !== id) {
+      seen = id; const t = sentAt
+      requestAnimationFrame(() => { const dt = performance.now() - t; stats.first.push(dt); $('r-first').textContent = Math.round(dt) + ' ms' })
+    }
+    if (m.settled) { settled = true; stats.settle.push(performance.now() - sentAt); stats.steps.push(m.n) }
+  }
+}
+function send() {
+  if (ws.readyState !== 1) return
+  const q = $('q').value, cmp = document.body.classList.contains('cmp'), key = q + cmp
+  if (key === lastSent) return
+  lastSent = key; settled = !q.trim(); sentAt = performance.now()
+  ws.send(JSON.stringify({ q, id: ++id, compare: cmp }))
+}
+function grow() { const q = $('q'); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px' }
+$('q').addEventListener('input', e => { if (e.isTrusted) stop(); grow(); send() })
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault() })
+setInterval(() => { $('r-since').textContent = sentAt ? ((performance.now() - sentAt) / 1000).toFixed(1) + ' s' : '0.0 s' }, 60)
+
+$('cmp').onclick = () => { const on = document.body.classList.toggle('cmp'); $('cmp').setAttribute('aria-pressed', on); drawStrip(); send() }
+
+// Autoplay only types. Every answer still comes from the model.
+const SCRIPT = [
+  ['What is the capital of Austria?', 'What is the capital of Australia?'],
+  ['Who wrote Hamlet?', 'Who wrote Harry Potter?'],
+  ['What color is the sky?', 'What color is a banana?'],
+  ['What is the largest planet?', 'What is the smallest planet?'],
+]
+let playing = 0
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+function stop() { playing = 0; $('auto').setAttribute('aria-pressed', false); $('auto').textContent = 'Autoplay' }
+async function play() {
+  const me = playing = Math.random(), q = $('q'); $('auto').setAttribute('aria-pressed', true); $('auto').textContent = 'Stop'
+  const live = () => playing === me
+  const put = (text, caret) => { q.value = text; q.setSelectionRange(caret, caret); q.dispatchEvent(new Event('input')) }
+  const rhythm = [95, 130, 80, 150, 105, 90, 170]; let k = 0
+  const tick = f => sleep((rhythm[k++ % 7]) * (f || 1))
+  const rest = async ms => { while (live() && !settled) await sleep(50); await sleep(ms) }
+  const morph = async to => {              // put the caret at the difference, delete, retype
+    const from = q.value; let a = 0, b = 0
+    while (a < from.length && a < to.length && from[a] === to[a]) a++
+    while (b < from.length - a && b < to.length - a && from.at(-1 - b) === to.at(-1 - b)) b++
+    const tail = from.slice(from.length - b), mid = to.slice(a, to.length - b)
+    for (let i = from.length - b - 1; i >= a && live(); i--) { put(from.slice(0, i) + tail, i); await tick(.6) }
+    for (let i = 1; i <= mid.length && live(); i++) { put(to.slice(0, a + i) + tail, a + i); await tick() }
+  }
+  q.focus()
+  while (live()) for (const [first, second] of SCRIPT) {
+    if (!live()) return
+    put('', 0); await sleep(500); await morph(first); await rest(1500)
+    if (!live()) return
+    await morph(second); await rest(2300)
+  }
+}
+$('auto').onclick = () => playing ? stop() : play()
+connect()
+if (new URLSearchParams(location.search).has('compare')) $('cmp').click()
+if (new URLSearchParams(location.search).has('autoplay')) play()
+</script>
+</html>
