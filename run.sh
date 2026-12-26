@@ -2,6 +2,8 @@
 # One command: installs dependencies, fetches weights on first run, starts the demo.
 set -e
 cd "$(dirname "$0")"
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "livetype needs an Apple silicon Mac."; exit 1; }
+command -v uv >/dev/null || { echo "Install uv first: https://docs.astral.sh/uv/"; exit 1; }
 get() { # repo, revision, folder, files...
   repo=$1; rev=$2; dir=models/$3; shift 3; mkdir -p "$dir"
   for f in "$@"; do

@@ -1,19 +1,29 @@
 # livetype
 
-An LLM answer that rewrites itself while you are still typing the question. The answer is
-a fixed canvas of 40 tokens that a text diffusion model keeps editing in place.
+Play with a text diffusion model on your Mac, next to a normal autoregressive one of the same
+size. Everything runs locally. Two demos:
 
-![Typing](docs/typing.jpg)
+- **Ask a question** (`/`): the answer rewrites itself while you are still typing. It is a fixed
+  canvas of 40 tokens that the model keeps editing in place.
+- **Edit a text** (`/edit`): both models get the same text and instruction, and race.
+
+![The answer changing during typing](docs/typing.jpg)
+
+![Both models editing the same text](docs/editing.jpg)
 
 ## Run
 
+You need an Apple silicon Mac, [uv](https://docs.astral.sh/uv/) and about 3 GB of free disk.
+Only tested on an M5 with macOS 26.1.
+
 ```
+git clone https://github.com/VishiATChoudhary/livetype
+cd livetype
 ./run.sh
 ```
 
 Then open http://127.0.0.1:8737 (ask a question) or http://127.0.0.1:8737/edit (edit a text,
-see "Editing a text" below). The first run downloads about 3 GB of weights. Needs an
-Apple silicon Mac and [uv](https://docs.astral.sh/uv/). Add `?autoplay` to the URL to start
+see "Editing a text" below). The first run downloads the weights. Add `?autoplay` to the URL to start
 the self-typing script, and `?compare` to show the autoregressive model next to it.
 
 ## What happens on a keystroke
@@ -118,3 +128,7 @@ Read this before quoting the speedup:
   used by Fast-dLLM. It took the best-case step from 75 to 42 ms under load, with the same
   19/20 score.
 - MLX is pinned to 0.31.2. Version 0.33.0 fails to compile its M5 kernels on macOS 26.1.
+
+## License
+
+The code is MIT. The model weights are downloaded separately and have their own licenses (above).
