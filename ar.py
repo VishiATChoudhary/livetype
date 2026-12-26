@@ -22,7 +22,10 @@ class AR:
         self.cache, self.ids, self.out, self.done = None, [], [], True
 
     def ask(self, q):
-        new = self.e.prompt(q)
+        self.start(self.e.prompt(q))
+
+    def start(self, new, limit=None):
+        self.limit = limit or self.MAX
         k = 0
         if self.cache:
             while k < min(len(new) - 1, len(self.ids)) and new[k] == self.ids[k]:
@@ -40,7 +43,7 @@ class AR:
         tok = mx.argmax(p)
         mx.eval(tok, p, self.cache)
         tok, conf = tok.item(), p[tok].item()
-        if tok in self.EOS or len(self.out) >= self.MAX:
+        if tok in self.EOS or len(self.out) >= self.limit:
             self.done = True
         else:
             self.out.append([self.e.tok.decode([tok]), round(conf, 3)])

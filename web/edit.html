@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>livetype: edit a text</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--paper:#f7d3d8;--ink:#1a27b5;--hot:#ff4a2e;--mid:#5d63b8;--face:"Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{min-height:100vh;background:var(--paper);color:var(--ink);font-family:var(--face);
+  display:flex;flex-direction:column;padding:clamp(18px,3vw,44px);gap:clamp(16px,2.6vh,28px)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-weight:600;font-size:17px}
+header b{font-weight:800;font-size:22px;letter-spacing:-.02em}
+header a{color:inherit;text-underline-offset:4px;margin-right:auto}
+button{font:inherit;color:var(--ink);background:none;border:2px solid var(--ink);border-radius:99px;padding:7px 18px;cursor:pointer}
+button[aria-pressed=true],#go{background:var(--ink);color:var(--paper)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+form{display:flex;align-items:end;gap:20px;border-bottom:4px solid var(--ink);padding-bottom:14px}
+#ins{flex:1;min-width:0;border:0;background:none;color:var(--ink);caret-color:var(--hot);outline:0;
+  font:700 clamp(26px,3.5vw,50px)/1.2 var(--face);letter-spacing:-.025em}
+#ins::placeholder{color:var(--mid);opacity:1}
+#go{font-weight:700;font-size:19px;padding:10px 26px}
+#tries{display:flex;flex-wrap:wrap;gap:10px;font-weight:600;font-size:15px}
+#tries button{padding:5px 14px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:clamp(28px,4vw,64px);align-items:start;flex:1}
+.top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin-bottom:14px}
+h2{font-size:19px;font-weight:700;margin-right:auto}
+.clock{font-weight:800;font-size:clamp(26px,2.8vw,40px);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.info{font-size:15px;font-weight:600;width:100%;min-height:1.4em}
+.doc,#own{font-weight:600;font-size:clamp(19px,1.75vw,27px);line-height:1.5;letter-spacing:-.01em;overflow-wrap:anywhere}
+.doc{white-space:pre-wrap}
+.old{opacity:.36}
+.chg{color:var(--hot);filter:brightness(.78);text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:5px}
+.m{display:inline-block;height:.74em;vertical-align:-.04em;margin-left:.24em;background-image:var(--h50);background-size:192px;animation:boil .42s steps(1) infinite}
+@keyframes boil{0%{background-position:0 0}25%{background-position:68px 44px}50%{background-position:-52px 96px}75%{background-position:120px -28px}}
+#own{width:100%;min-height:9em;color:var(--ink);background:none;border:2px solid var(--ink);border-radius:6px;padding:14px;font-family:inherit;resize:vertical}
+footer{font-size:15px;max-width:85ch;line-height:1.45}
+@media(max-width:760px){main{grid-template-columns:1fr}form{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.m{animation:none}}
+</style>
+<header><b>livetype</b><a href="/">Ask a question</a><span id="note" role="status"></span>
+  <button id="mine" aria-pressed="false">Change the text</button><button id="slow" aria-pressed="false">Slow motion</button><button id="auto" aria-pressed="false">Autoplay</button></header>
+<form id="form"><input id="ins" maxlength="200" autocomplete="off" spellcheck="false" autofocus aria-label="Instruction" placeholder="Say how to edit the text"><button id="go">Edit</button></form>
+<div id="tries"></div>
+<textarea id="own" maxlength="1500" aria-label="Your text" hidden></textarea>
+<main>
+  <section><div class="top"><h2>Diffusion: fixes the words in place</h2><span class="clock" id="t-diff">0.00 s</span><span class="info" id="i-diff"></span></div><div class="doc" id="diff"></div></section>
+  <section><div class="top"><h2>Autoregressive: writes it all out again</h2><span class="clock" id="t-ar">0.00 s</span><span class="info" id="i-ar"></span></div><div class="doc" id="ar"></div></section>
+</main>
+<footer>Red noise marks words the diffusion model is reconsidering. Underlined words differ from the original. The models take turns on one GPU, so each clock counts only its own compute time.</footer>
+<script>
+const $ = id => document.getElementById(id)
+{ // grain tile for hidden words
+  const c = document.createElement('canvas'); c.width = c.height = 64
+  const x = c.getContext('2d'); x.fillStyle = '#ff4a2e'
+  for (let i = 0; i < 4096; i++) if (Math.random() < .62) x.fillRect(i % 64, i >> 6, 1, 1)
+  const b = document.createElement('canvas'); b.width = b.height = 384
+  const y = b.getContext('2d'); y.imageSmoothingEnabled = false; y.drawImage(c, 0, 0, 384, 384)
+  document.documentElement.style.setProperty('--h50', `url(${b.toDataURL()})`)
+}
+const TEXT = "Max is a small brown dog who lives in Berlin with a baker named Anna. Every morning he walks to the park and chases the pigeons. In the afternoon he sleeps under the kitchen table while Anna bakes bread. On Sundays they take the train to the lake, where Max swims until the sun goes down. One winter the snow was so deep that the trains stopped. Max stayed inside for three days and watched the street from the window. On the fourth day Anna opened the bakery again, and the whole street smelled of warm bread."
+const TRIES = ['Rename Anna to Peter.', 'Change Berlin to Paris.', 'Change the dog to a cat.', 'Change the bread to cake.']
+let text = TEXT, id = 0, busy = false, ws
+const results = window.results = {}
+
+const words = s => s.match(/\s*\S+/g) || []
+/* mark words that are not in the original (longest common subsequence) */
+function changed(a, b) {
+  const A = a.map(s => s.trim()), B = b.map(s => s.trim())
+  const L = Array.from({ length: A.length + 1 }, () => new Uint16Array(B.length + 1))
+  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--)
+    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1])
+  const out = new Array(B.length).fill(true)
+  for (let i = 0, j = 0; i < A.length && j < B.length;)
+    if (A[i] === B[j]) { out[j] = false; i++; j++ } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++
+  return out
+}
+function show(side, parts) {      // parts: [string or null, class]
+  const f = document.createDocumentFragment()
+  for (const [s, cls] of parts) {
+    const e = document.createElement('span'); e.className = s === null ? 'm' : cls || ''
+    if (s === null) e.style.width = '1.7em'; else e.textContent = s
+    f.append(e)
+  }
+  $(side).replaceChildren(f)
+}
+function finished(side, s) {
+  const src = words(text), now = words(s), flags = changed(src, now)
+  show(side, now.flatMap((w, i) => flags[i] ? [[w.match(/^\s*/)[0]], [w.trim(), 'chg']] : [[w]]))
+  return flags.filter(Boolean).length
+}
+function reset() {
+  for (const s of ['diff', 'ar']) { show(s, [[text]]); $('t-' + s).textContent = '0.00 s'; $('i-' + s).textContent = '' }
+}
+function got(m) {
+  if (m.id !== id) return
+  $('t-' + m.side).textContent = (m.used / 1000).toFixed(2) + ' s'
+  const passes = m.passes + (m.passes === 1 ? ' pass' : ' passes'), s = m.tokens.map(t => t[0] ?? '').join('')
+  if (m.done) {
+    const n = finished(m.side, s.trim())
+    $('i-' + m.side).textContent = `${passes}, ${n ? n + (n === 1 ? ' word' : ' words') + ' changed' : 'nothing changed'}`
+    results[m.side] = { text: s.trim(), used: m.used, passes: m.passes, id }
+    if (results.ar?.id === id && results.diff?.id === id) busy = false
+    return
+  }
+  $('i-' + m.side).textContent = passes
+  if (m.side === 'diff') show('diff', m.tokens.map(t => [t[0]]))
+  else show('ar', [[s.trimStart()], [words(text).slice(words(s).length).join(''), 'old']])   // the rest is still the old copy
+}
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`)
+  ws.onopen = () => { $('note').textContent = '' }
+  ws.onclose = e => {
+    busy = false
+    if (e.code === 4000) { stop(); return $('note').textContent = 'Another tab took over. Reload to use this one.' }
+    $('note').textContent = 'Server stopped. Start it with ./run.sh'; setTimeout(connect, 1500)
+  }
+  ws.onmessage = e => got(JSON.parse(e.data))
+}
+function edit() {
+  const ins = $('ins').value.trim()
+  if (!ins || ws.readyState !== 1) return
+  closeText(); if (!text) return
+  reset(); show('ar', [[text, 'old']]); busy = true
+  ws.send(JSON.stringify({ text, ins, id: ++id, slow: $('slow').getAttribute('aria-pressed') === 'true' }))
+}
+function closeText() {
+  if ($('own').hidden) return
+  text = $('own').value.trim().replace(/\s+/g, ' '); $('own').hidden = true
+  document.querySelector('main').hidden = false; $('mine').textContent = 'Change the text'; reset()
+}
+$('mine').onclick = () => {
+  stop(); id++; busy = false
+  if (!$('own').hidden) return closeText()
+  $('own').value = text; $('own').hidden = false; document.querySelector('main').hidden = true
+  $('mine').textContent = 'Use this text'; $('own').focus()
+}
+$('form').onsubmit = e => { e.preventDefault(); stop(); edit() }
+$('ins').addEventListener('input', e => { if (e.isTrusted) stop() })
+$('slow').onclick = () => $('slow').setAttribute('aria-pressed', $('slow').getAttribute('aria-pressed') !== 'true')
+for (const t of TRIES) { const b = document.createElement('button'); b.textContent = t; b.onclick = () => { stop(); $('ins').value = t; edit() }; $('tries').append(b) }
+
+// Autoplay only types instructions. Both models really run every time.
+let playing = 0
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+function stop() { playing = 0; $('auto').setAttribute('aria-pressed', false); $('auto').textContent = 'Autoplay' }
+async function play() {
+  const me = playing = Math.random(); $('auto').setAttribute('aria-pressed', true); $('auto').textContent = 'Stop'
+  closeText()
+  while (playing === me) for (const t of TRIES) {
+    $('ins').value = ''; reset(); await sleep(600)
+    for (let i = 1; i <= t.length; i++) { if (playing !== me) return; $('ins').value = t.slice(0, i); await sleep(55) }
+    await sleep(350); if (playing !== me) return
+    while (ws.readyState !== 1) await sleep(200)
+    edit(); while (busy) await sleep(80)
+    await sleep(3200); if (playing !== me) return
+  }
+}
+$('auto').onclick = () => playing ? stop() : play()
+connect(); reset()
+if (new URLSearchParams(location.search).has('autoplay')) play()
+</script>
+</html>

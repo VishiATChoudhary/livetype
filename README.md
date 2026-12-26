@@ -11,7 +11,8 @@ a fixed canvas of 40 tokens that a text diffusion model keeps editing in place.
 ./run.sh
 ```
 
-Then open http://127.0.0.1:8737. The first run downloads about 3 GB of weights. Needs an
+Then open http://127.0.0.1:8737 (ask a question) or http://127.0.0.1:8737/edit (edit a text,
+see "Editing a text" below). The first run downloads about 3 GB of weights. Needs an
 Apple silicon Mac and [uv](https://docs.astral.sh/uv/). Add `?autoplay` to the URL to start
 the self-typing script, and `?compare` to show the autoregressive model next to it.
 
@@ -64,6 +65,34 @@ same questions, so expect somewhat worse on others.
 
 Morphing does not reach the final answer in fewer steps than starting over. What it buys
 is a readable answer on screen that changes in place while you type.
+
+## Editing a text
+
+`/edit` gives both models the same text and the same instruction ("Rename Anna to Peter").
+The autoregressive model writes the whole text out again. The diffusion model starts from the
+existing text, hides words to find the ones the instruction affects, and refills only those
+(`editor.py`). `?autoplay` types instructions by itself. Slow motion adds pauses, not compute time.
+
+`scripts/bench_edit.py`, exact match against a hand-written target, median time per edit:
+
+| Texts | Diffusion | Autoregressive | Autoregressive + prompt lookup |
+|---|---|---|---|
+| 12 edits, about 55 tokens | 9 right, 3 passes, 240 ms | 10 right, 65 passes, 884 ms | 10 right, 8 passes, 189 ms |
+| 6 edits, 164 tokens | 5 right, 4 passes, 630 ms | 4 right, 165 passes, 2620 ms | 4 right, 19 passes, 492 ms |
+| 10 edits not used for tuning, about 57 tokens | 8 right, 3 passes, 178 ms | 5 right, 59 passes, 775 ms | 5 right, 7 passes, 165 ms |
+
+Read this before quoting the speedup:
+
+* Prompt lookup is a standard trick that lets an autoregressive model copy unchanged text many
+  tokens per pass. With it, the autoregressive model is as fast as diffusion here or slightly
+  faster. The page shows the plain version without it.
+* Each model gets the prompt wording it scored best with. The diffusion side also has custom
+  logic that prefers the original words. The autoregressive side has no such help, which probably
+  explains part of its lower accuracy.
+* The editor swaps words and short phrases. It cannot add or remove sentences, and it mostly fails
+  at bigger rewrites (tense, tone) or when a word becomes a much longer phrase.
+* Exact match is strict. "A glass of orange juice" counted as wrong for both models because the
+  target said "cold orange juice".
 
 ## Honest notes
 
