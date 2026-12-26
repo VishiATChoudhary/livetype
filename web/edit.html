@@ -40,7 +40,7 @@ footer{font-size:15px;max-width:85ch;line-height:1.45}
 @media(prefers-reduced-motion:reduce){.m{animation:none}}
 </style>
 <header><b>livetype</b><a href="/">Ask a question</a><span id="note" role="status"></span>
-  <button id="mine" aria-pressed="false">Change the text</button><button id="slow" aria-pressed="false">Slow motion</button><button id="auto" aria-pressed="false">Autoplay</button></header>
+  <button id="reset">Reset</button><button id="mine" aria-pressed="false">Change the text</button><button id="slow" aria-pressed="false">Slow motion</button><button id="auto" aria-pressed="false">Autoplay</button></header>
 <form id="form"><input id="ins" maxlength="200" autocomplete="off" spellcheck="false" autofocus aria-label="Instruction" placeholder="Say how to edit the text"><button id="go">Edit</button></form>
 <div id="tries"></div>
 <textarea id="own" maxlength="1500" aria-label="Your text" hidden></textarea>
@@ -135,6 +135,11 @@ $('mine').onclick = () => {
   if (!$('own').hidden) return closeText()
   $('own').value = text; $('own').hidden = false; document.querySelector('main').hidden = true
   $('mine').textContent = 'Use this text'; $('own').focus()
+}
+$('reset').onclick = () => {      // stop everything, show the unedited text again
+  stop(); id++; busy = false; closeText()
+  if (ws.readyState === 1) ws.send(JSON.stringify({ text: '', ins: '', id }))   // cancels a running edit
+  $('ins').value = ''; reset(); $('ins').focus()
 }
 $('form').onsubmit = e => { e.preventDefault(); stop(); edit() }
 $('ins').addEventListener('input', e => { if (e.isTrusted) stop() })
